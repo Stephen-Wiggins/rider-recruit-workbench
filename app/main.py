@@ -97,16 +97,20 @@ def _err(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
+def _run_outbox_tick() -> None:
+    db = get_session_factory()()
+    try:
+        dispatch_pending_events(db, limit=25)
+    finally:
+        db.close()
+
+
 async def _outbox_loop() -> None:
     cfg = load_settings()
     while True:
         await asyncio.sleep(cfg.outbox_poll_interval_sec)
         try:
-            db = get_session_factory()()
-            try:
-                dispatch_pending_events(db, limit=25)
-            finally:
-                db.close()
+            await asyncio.to_thread(_run_outbox_tick)
         except Exception:
             pass
 

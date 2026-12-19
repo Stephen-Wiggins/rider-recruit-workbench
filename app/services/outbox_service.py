@@ -109,6 +109,8 @@ def dispatch_pending_events(
         .order_by(OutboxEvent.created_at.asc())
         .limit(limit)
     )
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(skip_locked=True)
     events = list(db.scalars(stmt).all())
     subs = list(db.scalars(select(WebhookSubscription).where(WebhookSubscription.active.is_(True))).all())
 

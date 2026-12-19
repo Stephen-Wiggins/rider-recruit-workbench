@@ -25,7 +25,8 @@ bash scripts/verify.sh
      - `tests/test_outbox_webhook_ac4.py`（1 passed）：契约 v1 全 6 类事件触发、HMAC-SHA256 正反验签、500 退避重试、幂等去重
      - `tests/test_workbench_privacy_ac5.py`（2 passed）：默认掩码、空理由 422 拦截、`detokenize` 审计日志、字段修改留痕、送模型前脱敏
      - `tests/test_contract_v1_ac7.py`（1 passed）：OpenAPI 3.1 路径与 CandidateOut 18 字段对齐、错误体 `{code, message}`、Task 1/5 Mock 契约校验
-   - 结果：`77 passed`，整体覆盖率 `86%`。
+     - `tests/test_reconcile_sql.py`（3 passed）：验证跨页候选人分页对账、缺失/重复站点集合拦截、跨页分配分布篡改拦截
+   - 结果：`80 passed`，整体覆盖率 `86%`。
 3. **100 条合成线索导入 + 独立原生 SQL 对账（AC1）**
    - 输入：`docs/fixtures/leads_100_synthetic.csv`（100 行 = 80 唯一 + 20 重复）
    - 命令：

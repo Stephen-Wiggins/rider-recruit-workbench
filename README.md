@@ -36,7 +36,7 @@
 │   ├── export_openapi.py           # 导出 docs/openapi.json
 │   ├── capture_screenshots.mjs     # 无头浏览器端到端截图验证（含个人水印、单次明文展示、拒绝理由弹窗）
 │   └── verify.sh                   # 一条命令运行全部校验（ruff + pytest + 100条导入SQL对账 + 许可 + OpenAPI + Web构建）
-├── tests/                          # 77 项自动化测试（64 组状态机、导入去重、50x5 并发、Outbox/HMAC、隐私审计、JWT/Scope）
+├── tests/                          # 80 项自动化测试（64 组状态机、导入去重、50x5 并发、Outbox/HMAC、隐私审计、JWT/Scope、SQL 分页与全站点对账）
 └── docs/
     ├── openapi.json                # OpenAPI 3.1 完整接口规范（26 条路径）
     ├── VERIFICATION.md             # 可复现验证记录（命令、输入、期望输出）
@@ -83,4 +83,4 @@ bash scripts/verify.sh
 | **AC4 事件 Outbox + HMAC + 重试幂等** | `app/services/outbox_service.py` 覆盖契约 v1 全部 6 类事件；`tests/test_outbox_webhook_ac4.py` 验证 HMAC-SHA256 正反验签（篡改返回 401）、500 失败退避重试至成功、以及 `X-Idempotency-Key` 重复投递幂等去重 |
 | **AC5 掩码默认、保险箱查看与拒绝理由** | `tests/test_workbench_privacy_ac5.py` 验证默认全量掩码、空/空白理由调用 `detokenize` 或标记 `rejected` 均返回 422、合法调用写入 `vault_audit_logs` 与 `candidate_field_audits`；PC 前端弹窗仅单次展示明文并提示不可缓存 |
 | **AC6 页面个人水印（附截图）** | PC 端使用 Ant Design `<Watermark>` 全局渲染 `姓名 · 工号 · 日期` 斜向水印及顶栏个人标识，实测截图见 `docs/screenshots/02_candidates_watermark_masked.png`、`04_detokenize_audited_once.png`、`06_schedule_week_watermark.png` 等 |
-| **AC7 OpenAPI 文档与一条命令全绿** | `docs/openapi.json`（26 条路径）+ `tests/test_contract_v1_ac7.py` + `bash scripts/verify.sh` 一条命令全绿（77 passed），复现记录见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) |
+| **AC7 OpenAPI 文档与一条命令全绿** | `docs/openapi.json`（26 条路径）+ `tests/test_contract_v1_ac7.py` + `bash scripts/verify.sh` 一条命令全绿（80 passed），复现记录见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) |

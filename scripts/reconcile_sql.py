@@ -11,6 +11,7 @@ import json
 import sys
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,15 @@ def _bootstrap_local_dataset(database_url: str) -> None:
         assert summary["duplicate_count"] == 20
 
 
-def reconcile(database_url: str, api_base_url: str = "") -> dict[str, Any]:
+def reconcile(
+    database_url: str,
+    api_base_url: str = "",
+    *,
+    page_limit: int = 200,
+    fetch_json: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    if page_limit < 1 or page_limit > 200:
+        raise ValueError("page_limit must be within 1..200")
     cfg = load_settings()
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
     eng = create_engine(database_url, connect_args=connect_args)
@@ -170,11 +179,36 @@ def reconcile(database_url: str, api_base_url: str = "") -> dict[str, Any]:
             assert ab == tq, f"Stress station {sid} expected active_booked={tq}, got {ab}"
         sql_station_map[str(sid)] = {"open_quota": oq, "total_quota": tq, "active_booked": ab}
 
-    # Fetch API data and cross-check every metric against raw SQL
-    if api_base_url:
-        api_cands = _api_get(api_base_url, "/api/v1/candidates?limit=200&offset=0", token)
-        api_stations = _api_get(api_base_url, "/api/v1/stations", token)
-        api_bookings = _api_get(api_base_url, "/api/v1/bookings?status=booked", token)
+    # Fetch API data (paginating all candidate pages) and cross-check every metric against raw SQL
+    def _fetch_all(get_fn: Callable[[str], Any]) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]], list[dict[str, Any]]]:
+        cands_all: list[dict[str, Any]] = []
+        offset = 0
+        reported_total: int | None = None
+        while True:
+            page = get_fn(f"/api/v1/candidates?limit={page_limit}&offset={offset}")
+            if reported_total is None:
+                reported_total = int(page["total"])
+            else:
+                assert int(page["total"]) == reported_total, (
+                    f"Inconsistent total across pages: {page['total']} != {reported_total}"
+                )
+            items = list(page["items"])
+            if not items:
+                break
+            cands_all.extend(items)
+            offset += len(items)
+            if offset >= reported_total:
+                break
+        stations = list(get_fn("/api/v1/stations"))
+        bookings = list(get_fn("/api/v1/bookings?status=booked"))
+        return cands_all, int(reported_total or 0), stations, bookings
+
+    if fetch_json is not None:
+        all_candidates, api_total, api_stations, api_bookings = _fetch_all(fetch_json)
+    elif api_base_url:
+        all_candidates, api_total, api_stations, api_bookings = _fetch_all(
+            lambda path: _api_get(api_base_url, path, token)
+        )
     else:
         from fastapi.testclient import TestClient
 
@@ -182,38 +216,55 @@ def reconcile(database_url: str, api_base_url: str = "") -> dict[str, Any]:
 
         with TestClient(app) as tc:
             headers = {"Authorization": f"Bearer {token}"}
-            r1 = tc.get("/api/v1/candidates?limit=200&offset=0", headers=headers)
-            assert r1.status_code == 200, r1.text
-            api_cands = r1.json()
-            r2 = tc.get("/api/v1/stations", headers=headers)
-            assert r2.status_code == 200, r2.text
-            api_stations = r2.json()
-            r3 = tc.get("/api/v1/bookings?status=booked", headers=headers)
-            assert r3.status_code == 200, r3.text
-            api_bookings = r3.json()
 
-    assert api_cands["total"] == sql_total_candidates, (
-        f"Candidate count mismatch: api={api_cands['total']} vs sql={sql_total_candidates}"
+            def _tc_get(path: str) -> Any:
+                resp = tc.get(path, headers=headers)
+                assert resp.status_code == 200, resp.text
+                return resp.json()
+
+            all_candidates, api_total, api_stations, api_bookings = _fetch_all(_tc_get)
+
+    assert api_total == sql_total_candidates, (
+        f"Candidate total mismatch: api={api_total} vs sql={sql_total_candidates}"
     )
+    assert len(all_candidates) == sql_total_candidates, (
+        f"Paginated candidate count mismatch: fetched={len(all_candidates)} vs sql={sql_total_candidates}"
+    )
+    candidate_ids = [str(item["id"]) for item in all_candidates]
+    assert len(set(candidate_ids)) == len(candidate_ids), "Duplicate candidate IDs returned across pages"
 
-    # Verify recruiter distribution matches SQL if all rows fit in page
-    if api_cands["total"] <= len(api_cands["items"]):
-        api_by_rec: dict[str, int] = {}
-        for item in api_cands["items"]:
-            rid = str(item["assigned_recruiter_id"])
-            api_by_rec[rid] = api_by_rec.get(rid, 0) + 1
-        assert api_by_rec == sql_by_recruiter, (
-            f"Recruiter breakdown mismatch: api={api_by_rec} vs sql={sql_by_recruiter}"
-        )
+    api_by_rec: dict[str, int] = {}
+    api_by_rule: dict[str, int] = {}
+    for item in all_candidates:
+        rid = str(item["assigned_recruiter_id"])
+        rule = str(item["assignment_rule"])
+        api_by_rec[rid] = api_by_rec.get(rid, 0) + 1
+        api_by_rule[rule] = api_by_rule.get(rule, 0) + 1
+
+    assert api_by_rec == sql_by_recruiter, (
+        f"Recruiter breakdown mismatch: api={api_by_rec} vs sql={sql_by_recruiter}"
+    )
+    assert api_by_rule == sql_by_rule, (
+        f"Assignment rule breakdown mismatch: api={api_by_rule} vs sql={sql_by_rule}"
+    )
 
     api_booked_by_station: dict[str, int] = {}
     for bk in api_bookings:
         sid = str(bk["station_id"])
         api_booked_by_station[sid] = api_booked_by_station.get(sid, 0) + 1
 
+    api_station_ids = [str(st["id"]) for st in api_stations]
+    assert len(api_station_ids) == len(set(api_station_ids)), (
+        f"Duplicate station IDs returned by API: {api_station_ids}"
+    )
+    missing_in_api = set(sql_station_map.keys()) - set(api_station_ids)
+    extra_in_api = set(api_station_ids) - set(sql_station_map.keys())
+    assert not missing_in_api and not extra_in_api, (
+        f"Station ID set mismatch: missing_in_api={sorted(missing_in_api)}, extra_in_api={sorted(extra_in_api)}"
+    )
+
     for st in api_stations:
         sid = str(st["id"])
-        assert sid in sql_station_map, f"API station {sid} missing from SQL"
         assert int(st["open_quota"]) == sql_station_map[sid]["open_quota"], f"Quota mismatch on {sid}"
         assert api_booked_by_station.get(sid, 0) == sql_station_map[sid]["active_booked"], (
             f"Booked count mismatch on {sid}: api={api_booked_by_station.get(sid, 0)} vs sql={sql_station_map[sid]['active_booked']}"
@@ -225,7 +276,7 @@ def reconcile(database_url: str, api_base_url: str = "") -> dict[str, Any]:
         "sql_unique_phone_tokens": sql_unique_phones,
         "sql_by_recruiter": sql_by_recruiter,
         "sql_by_assignment_rule": sql_by_rule,
-        "stations_verified": len(sql_station_map),
+        "stations_verified": len(api_station_ids),
         "active_bookings_verified": sum(v["active_booked"] for v in sql_station_map.values()),
         "contract_v1_event_types": sorted(event_types),
     }
